@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -217,7 +218,7 @@ private fun OverviewScreen(
 }
 
 @Composable
-private fun MiniMetric(label: String, value: String) {
+private fun RowScope.MiniMetric(label: String, value: String) {
     Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = .16f)).padding(horizontal = 12.dp, vertical = 9.dp).weight(1f)) {
         Text(label, color = Color.White.copy(alpha = .75f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
         Text(value, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
