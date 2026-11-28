@@ -535,19 +535,16 @@ private fun categoryFor(app: AppUsage): String {
 
 private fun loadWeeklyUsage(context: Context): List<DayUsage> {
     val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-    val end = System.currentTimeMillis()
-    val startCalendar = Calendar.getInstance().apply {
+    val today = Calendar.getInstance().apply {
         set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        add(Calendar.DAY_OF_YEAR, -6)
     }
-    val raw = manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startCalendar.timeInMillis, end)
-        .filter { it.totalTimeInForeground > 0L && it.packageName != context.packageName }
-    val byDay = raw.groupBy {
-        Calendar.getInstance().apply { timeInMillis = it.firstTimeStamp }.get(Calendar.DAY_OF_YEAR)
-    }.mapValues { (_, entries) -> entries.sumOf { it.totalTimeInForeground } }
-    return (0..6).map { offset ->
-        val day = (startCalendar.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, offset) }
-        DayUsage(SimpleDateFormat("EE", Locale.getDefault()).format(day.time), byDay[day.get(Calendar.DAY_OF_YEAR)] ?: 0L)
+    return (6 downTo 0).map { daysAgo ->
+        val dayStart = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -daysAgo) }
+        val dayEnd = (dayStart.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
+        val total = manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, dayStart.timeInMillis, dayEnd.timeInMillis)
+            .filter { it.packageName != context.packageName }
+            .sumOf { it.totalTimeInForeground }
+        DayUsage(SimpleDateFormat("EE", Locale.getDefault()).format(dayStart.time), total)
     }
 }
 
