@@ -62,6 +62,7 @@ private const val THEME_KEY = "theme_mode"
 private const val DYNAMIC_KEY = "dynamic_colors"
 
 data class AppUsage(val packageName: String, val appName: String, val duration: Long)
+data class DayUsage(val label: String, val duration: Long)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,10 +103,13 @@ private fun AppsTimeApp() {
     var sortByTime by remember { mutableStateOf(true) }
     var selectedApp by remember { mutableStateOf<AppUsage?>(null) }
     var refreshing by remember { mutableStateOf(false) }
+    var goalMinutes by remember { mutableIntStateOf(prefs.getInt("daily_goal", 240)) }
+    var weekly by remember { mutableStateOf(emptyList<DayUsage>()) }
 
     fun refresh() {
         hasAccess = hasUsageAccess(context)
         usage = if (hasAccess) loadTodayUsage(context) else emptyList()
+        weekly = if (hasAccess) loadWeeklyUsage(context) else emptyList()
         refreshing = false
     }
     LaunchedEffect(Unit) { refresh() }
@@ -126,7 +130,7 @@ private fun AppsTimeApp() {
                     0 -> OverviewScreen(
                         usage, hasAccess, refreshing, onRefresh = { refreshing = true; refresh() },
                         onGrant = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
-                        onOpenApps = { selectedTab = 1 }, modifier = Modifier.padding(padding)
+                        onOpenApps = { selectedTab = 1 }, weekly = weekly, goalMinutes = goalMinutes, modifier = Modifier.padding(padding)
                     )
                     1 -> AppsScreen(
                         usage, hasAccess, search, { search = it }, sortByTime, { sortByTime = it },
@@ -136,6 +140,7 @@ private fun AppsTimeApp() {
                     else -> SettingsScreen(
                         themeMode, { themeMode = it; prefs.edit().putString(THEME_KEY, it).apply() },
                         dynamic, { dynamic = it; prefs.edit().putBoolean(DYNAMIC_KEY, it).apply() },
+                        goalMinutes = goalMinutes, onGoal = { goalMinutes = it; prefs.edit().putInt("daily_goal", it).apply() },
                         modifier = Modifier.padding(padding)
                     )
                 }
@@ -161,7 +166,8 @@ private fun PageHeader(title: String, subtitle: String? = null, action: @Composa
 @Composable
 private fun OverviewScreen(
     usage: List<AppUsage>, hasAccess: Boolean, refreshing: Boolean,
-    onRefresh: () -> Unit, onGrant: () -> Unit, onOpenApps: () -> Unit, modifier: Modifier = Modifier
+    onRefresh: () -> Unit, onGrant: () -> Unit, onOpenApps: () -> Unit,
+    weekly: List<DayUsage>, goalMinutes: Int, modifier: Modifier = Modifier
 ) {
     val total = usage.sumOf { it.duration }
     val top = usage.take(5)
@@ -196,6 +202,9 @@ private fun OverviewScreen(
         if (!hasAccess) {
             item { AccessCard(onGrant) }
         } else {
+            item { WeeklyChart(weekly) }
+            item { GoalCard(total, goalMinutes) }
+            item { CategorySummary(usage) }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Чаще всего сегодня", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
@@ -317,7 +326,7 @@ private fun AppUsageRow(app: AppUsage, total: Long, onClick: () -> Unit) {
 @Composable
 private fun SettingsScreen(
     themeMode: String, onTheme: (String) -> Unit, dynamic: Boolean, onDynamic: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    goalMinutes: Int, onGoal: (Int) -> Unit, modifier: Modifier = Modifier
 ) {
     Column(
         modifier.fillMaxSize().padding(horizontal = 20.dp).verticalScroll(rememberScrollState()),
@@ -349,6 +358,14 @@ private fun SettingsScreen(
                     Switch(checked = dynamic, onCheckedChange = onDynamic, enabled = Build.VERSION.SDK_INT >= 31)
                 }
                 if (Build.VERSION.SDK_INT < 31) Text("Динамические цвета доступны на Android 12 и новее.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(22.dp)) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Дневная цель", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                Text((goalMinutes / 60).toString() + " ч " + (goalMinutes % 60) + " мин", color = MaterialTheme.colorScheme.primary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Slider(value = goalMinutes.toFloat(), onValueChange = { onGoal(it.toInt()) }, valueRange = 30f..720f, steps = 22)
+                Text("Цель хранится на устройстве.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
             }
         }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(22.dp)) {
@@ -393,6 +410,100 @@ private fun AppDetailsDialog(app: AppUsage, onDismiss: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
     )
+}
+
+
+@Composable
+private fun WeeklyChart(days: List<DayUsage>) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(22.dp)) {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Последние 7 дней", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            if (days.isEmpty()) Text("История появится, когда Android предоставит дневные записи.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            else {
+                val max = (days.maxOfOrNull { it.duration } ?: 1L).coerceAtLeast(1L)
+                Row(Modifier.fillMaxWidth().height(116.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                    days.forEach { day ->
+                        val fraction = (day.duration.toFloat() / max).coerceIn(0f, 1f)
+                        Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+                            Text(if (day.duration > 0) formatDuration(day.duration).take(5) else "—", fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            Spacer(Modifier.height(5.dp))
+                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.BottomCenter) {
+                                Box(Modifier.fillMaxWidth().fillMaxHeight(fraction).heightIn(min = if (day.duration > 0) 5.dp else 0.dp).clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp)).background(Brush.verticalGradient(listOf(Color(0xFFB49AFF), MaterialTheme.colorScheme.primary))))
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(day.label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoalCard(total: Long, goalMinutes: Int) {
+    val progress = (total.toFloat() / (goalMinutes * 60_000f)).coerceIn(0f, 1f)
+    val animated by animateFloatAsState(progress, tween(900), label = "goal-progress")
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(22.dp)) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Дневная цель", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                Text("\${(progress * 100).toInt()}%", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            }
+            Box(Modifier.fillMaxWidth().height(9.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                Box(Modifier.fillMaxWidth(animated).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(Color(0xFFB49AFF), MaterialTheme.colorScheme.primary))))
+            }
+            Text("\${formatDuration(total)} из \${goalMinutes / 60} ч \${goalMinutes % 60} мин", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun CategorySummary(usage: List<AppUsage>) {
+    val groups = usage.groupBy { categoryFor(it) }.mapValues { entry -> entry.value.sumOf { it.duration } }.toList().sortedByDescending { it.second }
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(22.dp)) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Категории", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            if (groups.isEmpty()) Text("Нет данных для распределения.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            groups.forEach { (name, duration) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                    Text(formatDuration(duration), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Text("Категории определяются приблизительно по названию приложения.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
+        }
+    }
+}
+
+private fun categoryFor(app: AppUsage): String {
+    val value = (app.appName + " " + app.packageName).lowercase()
+    return when {
+        listOf("game", "игр", "roblox", "minecraft", "pubg", "supercell", "clash").any { it in value } -> "Игры"
+        listOf("youtube", "tiktok", "video", "netflix", "media", "кино").any { it in value } -> "Видео и медиа"
+        listOf("telegram", "whatsapp", "messenger", "discord", "чат", "message").any { it in value } -> "Общение"
+        listOf("instagram", "facebook", "vk", "social", "snapchat", "reddit").any { it in value } -> "Социальные сети"
+        listOf("chrome", "browser", "firefox", "opera", "web").any { it in value } -> "Браузеры"
+        else -> "Другие"
+    }
+}
+
+private fun loadWeeklyUsage(context: Context): List<DayUsage> {
+    val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+    val end = System.currentTimeMillis()
+    val startCalendar = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        add(Calendar.DAY_OF_YEAR, -6)
+    }
+    val raw = manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startCalendar.timeInMillis, end)
+        .filter { it.totalTimeInForeground > 0L && it.packageName != context.packageName }
+    val byDay = raw.groupBy {
+        Calendar.getInstance().apply { timeInMillis = it.firstTimeStamp }.get(Calendar.DAY_OF_YEAR)
+    }.mapValues { (_, entries) -> entries.sumOf { it.totalTimeInForeground } }
+    return (0..6).map { offset ->
+        val day = (startCalendar.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, offset) }
+        DayUsage(SimpleDateFormat("EE", Locale.getDefault()).format(day.time), byDay[day.get(Calendar.DAY_OF_YEAR)] ?: 0L)
+    }
 }
 
 private fun hasUsageAccess(context: Context): Boolean {
