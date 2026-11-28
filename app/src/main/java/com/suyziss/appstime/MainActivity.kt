@@ -32,6 +32,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -103,6 +106,7 @@ private fun AppsTimeApp() {
     var sortByTime by remember { mutableStateOf(true) }
     var selectedApp by remember { mutableStateOf<AppUsage?>(null) }
     var refreshing by remember { mutableStateOf(false) }
+    var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet())?.toSet() ?: emptySet()) }
     var goalMinutes by remember { mutableIntStateOf(prefs.getInt("daily_goal", 240)) }
     var weekly by remember { mutableStateOf(emptyList<DayUsage>()) }
 
@@ -135,7 +139,9 @@ private fun AppsTimeApp() {
                     1 -> AppsScreen(
                         usage, hasAccess, search, { search = it }, sortByTime, { sortByTime = it },
                         onGrant = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
-                        onSelect = { selectedApp = it }, modifier = Modifier.padding(padding)
+                        onSelect = { selectedApp = it }, favorites = favorites,
+                        onFavorite = { pkg -> favorites = if (pkg in favorites) favorites - pkg else favorites + pkg; prefs.edit().putStringSet("favorites", favorites).apply() },
+                        modifier = Modifier.padding(padding)
                     )
                     else -> SettingsScreen(
                         themeMode, { themeMode = it; prefs.edit().putString(THEME_KEY, it).apply() },
@@ -238,9 +244,11 @@ private fun RowScope.MiniMetric(label: String, value: String) {
 private fun AppsScreen(
     usage: List<AppUsage>, hasAccess: Boolean, search: String, onSearch: (String) -> Unit,
     sortByTime: Boolean, onSort: (Boolean) -> Unit, onGrant: () -> Unit,
-    onSelect: (AppUsage) -> Unit, modifier: Modifier = Modifier
+    onSelect: (AppUsage) -> Unit, favorites: Set<String>, onFavorite: (String) -> Unit, modifier: Modifier = Modifier
 ) {
+    var favoritesOnly by remember { mutableStateOf(false) }
     val filtered = usage.filter { it.appName.contains(search, true) || it.packageName.contains(search, true) }
+        .filter { !favoritesOnly || it.packageName in favorites }
         .let { if (sortByTime) it.sortedByDescending(AppUsage::duration) else it.sortedBy { a -> a.appName.lowercase() } }
     LazyColumn(
         modifier = modifier.fillMaxSize().padding(horizontal = 20.dp),
@@ -264,6 +272,9 @@ private fun AppsScreen(
                 }
             }
             item {
+                FilterChip(selected = favoritesOnly, onClick = { favoritesOnly = !favoritesOnly }, label = { Text("Избранное") }, leadingIcon = { Icon(Icons.Default.Favorite, null) })
+            }
+            item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Сортировка", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                     FilterChip(selected = sortByTime, onClick = { onSort(true) }, label = { Text("По времени") })
@@ -272,7 +283,16 @@ private fun AppsScreen(
                 }
             }
             if (filtered.isEmpty()) item { EmptyState("Ничего не найдено") }
-            items(filtered, key = { it.packageName }) { app -> AppUsageRow(app, usage.sumOf { it.duration }, onClick = { onSelect(app) }) }
+            items(filtered, key = { it.packageName }) { app ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    AppUsageRow(app, usage.sumOf { it.duration }, onClick = { onSelect(app) })
+                    TextButton(onClick = { onFavorite(app.packageName) }) {
+                        Icon(if (app.packageName in favorites) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null)
+                        Spacer(Modifier.width(6.dp)); Text(if (app.packageName in favorites) "Убрать из избранного" else "В избранное")
+                    }
+                }
+            }
+            item { ExportButton(usage) }
         }
     }
 }
@@ -320,6 +340,31 @@ private fun AppUsageRow(app: AppUsage, total: Long, onClick: () -> Unit) {
                 Box(Modifier.fillMaxWidth(progress).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(Color(0xFFB49AFF), MaterialTheme.colorScheme.primary))))
             }
         }
+    }
+}
+
+
+@Composable
+private fun ExportButton(usage: List<AppUsage>) {
+    val context = LocalContext.current
+    OutlinedButton(onClick = {
+        val csv = buildString {
+            appendLine("App,Package,DurationMinutes")
+            usage.forEach { app ->
+                val safeName = app.appName.replace(",", " ")
+                appendLine(safeName + "," + app.packageName + "," + (app.duration / 60000))
+            }
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_SUBJECT, "Apps Time statistics")
+            putExtra(Intent.EXTRA_TEXT, csv)
+        }
+        context.startActivity(Intent.createChooser(send, "Export CSV"))
+    }, modifier = Modifier.fillMaxWidth()) {
+        Icon(Icons.Default.FileDownload, null)
+        Spacer(Modifier.width(8.dp))
+        Text("Экспортировать CSV")
     }
 }
 
